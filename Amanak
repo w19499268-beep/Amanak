@@ -1,0 +1,143 @@
+/** Amanak - Full Stack MVP Scaffold This single-file code doc contains a full-stack scaffold (frontend + backend + docker-compose) for the Amanak demo.
+
+Structure (virtual file sections inside this doc):
+
+/frontend (Vite + React + Tailwind) — already included (App.jsx, main.jsx, index.css...)
+
+/backend (Node.js + Express + Mongoose + Socket.IO) — added below
+
+docker-compose.yml — to run frontend (static) + backend + mongo
+
+.env.example
+
+
+How to use (quick):
+
+1. Save frontend files under frontend/ and backend files under backend/ as shown.
+
+
+2. Edit .env from .env.example values.
+
+
+3. Run with Docker: docker-compose up --build
+
+
+
+NOTE: This scaffold is intended as an MVP demo. For production you must secure secrets, enable HTTPS, add rate-limiting, validation, and proper CORS policy. */
+
+/* -------------------- backend/package.json -------------------- */ { "name": "amanak-backend", "version": "0.0.1", "main": "server.js", "license": "MIT", "scripts": { "start": "node server.js", "dev": "nodemon server.js" }, "dependencies": { "cors": "^2.8.5", "dotenv": "^16.0.0", "express": "^4.18.2", "jsonwebtoken": "^9.0.0", "mongoose": "^7.0.0", "bcryptjs": "^2.4.3", "socket.io": "^4.7.1", "multer": "^1.4.5" }, "devDependencies": { "nodemon": "^2.0.22" } }
+
+/* -------------------- backend/.env.example -------------------- */ PORT=4000 MONGO_URI=mongodb://mongo:27017/amanak JWT_SECRET=change_this_super_secret ADMIN_PASS=admin123
+
+/* -------------------- backend/server.js -------------------- */ const express = require('express'); const http = require('http'); const cors = require('cors'); const mongoose = require('mongoose'); const dotenv = require('dotenv'); const { Server } = require('socket.io');
+
+dotenv.config(); const app = express(); const server = http.createServer(app); const io = new Server(server, { cors: { origin: '*' } });
+
+app.use(cors()); app.use(express.json());
+
+// Connect DB mongoose.connect(process.env.MONGO_URI, { useNewUrlParser: true, useUnifiedTopology: true }) .then(() => console.log('MongoDB connected')) .catch(err => console.error(err));
+
+// Models const User = require('./models/User'); const Device = require('./models/Device'); const Alert = require('./models/Alert');
+
+// Routes app.use('/api/auth', require('./routes/auth')); app.use('/api/devices', require('./routes/devices')); app.use('/api/alerts', require('./routes/alerts'));
+
+// Simple health app.get('/api/health', (req, res) => res.json({ ok: true, time: new Date() }));
+
+// Socket.io for realtime alerts io.on('connection', (socket) => { console.log('socket connected', socket.id); socket.on('join-school', (schoolId) => { socket.join(school_${schoolId}); }); });
+
+// Emit helper app.set('io', io);
+
+const PORT = process.env.PORT || 4000; server.listen(PORT, () => console.log('Backend listening on', PORT));
+
+/* -------------------- backend/models/User.js -------------------- */ const mongoose = require('mongoose'); const bcrypt = require('bcryptjs');
+
+const UserSchema = new mongoose.Schema({ name: String, email: { type: String, unique: true, sparse: true }, role: { type: String, enum: ['admin','staff','parent'], default: 'parent' }, passwordHash: String, schoolId: String, }, { timestamps: true });
+
+UserSchema.methods.compare = function(password) { return bcrypt.compare(password, this.passwordHash); }
+
+module.exports = mongoose.model('User', UserSchema);
+
+/* -------------------- backend/models/Device.js -------------------- */ const mongoose = require('mongoose');
+
+const DeviceSchema = new mongoose.Schema({ name: String, type: String, location: String, status: { type: String, enum: ['online','offline'], default: 'offline' }, meta: Object, schoolId: String, }, { timestamps: true });
+
+module.exports = mongoose.model('Device', DeviceSchema);
+
+/* -------------------- backend/models/Alert.js -------------------- */ const mongoose = require('mongoose');
+
+const AlertSchema = new mongoose.Schema({ type: String, message: String, data: Object, read: { type: Boolean, default: false }, deviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Device' }, schoolId: String, }, { timestamps: true });
+
+module.exports = mongoose.model('Alert', AlertSchema);
+
+/* -------------------- backend/middleware/auth.js -------------------- */ const jwt = require('jsonwebtoken'); const User = require('../models/User');
+
+module.exports = async function(req, res, next) { const header = req.headers.authorization; if (!header) return res.status(401).json({ error: 'Missing token' }); const token = header.split(' ')[1]; try { const payload = jwt.verify(token, process.env.JWT_SECRET); req.user = await User.findById(payload.id).select('-passwordHash'); next(); } catch (err) { res.status(401).json({ error: 'Invalid token' }); } }
+
+/* -------------------- backend/routes/auth.js -------------------- */ const express = require('express'); const router = express.Router(); const jwt = require('jsonwebtoken'); const bcrypt = require('bcryptjs'); const User = require('../models/User');
+
+// Register (admin quick-create) router.post('/register', async (req, res) => { const { name, email, password, role, schoolId } = req.body; const hash = await bcrypt.hash(password, 10); const u = new User({ name, email, role, passwordHash: hash, schoolId }); await u.save(); res.json({ ok: true, id: u._id }); });
+
+// Login router.post('/login', async (req, res) => { const { email, password } = req.body; const user = await User.findOne({ email }); if (!user) return res.status(401).json({ error: 'Invalid' }); const ok = await user.compare(password); if (!ok) return res.status(401).json({ error: 'Invalid' }); const token = jwt.sign({ id: user._id, role: user.role, schoolId: user.schoolId }, process.env.JWT_SECRET, { expiresIn: '7d' }); res.json({ token, user: { id: user._id, name: user.name, role: user.role } }); });
+
+module.exports = router;
+
+/* -------------------- backend/routes/devices.js -------------------- */ const express = require('express'); const router = express.Router(); const Device = require('../models/Device'); const auth = require('../middleware/auth');
+
+router.get('/', auth, async (req, res) => { const devices = await Device.find({ schoolId: req.user.schoolId }); res.json(devices); });
+
+router.post('/', auth, async (req, res) => { const d = new Device({ ...req.body, schoolId: req.user.schoolId }); await d.save(); res.json(d); });
+
+router.patch('/:id/toggle', auth, async (req, res) => { const d = await Device.findById(req.params.id); d.status = d.status === 'online' ? 'offline' : 'online'; await d.save(); res.json(d); });
+
+module.exports = router;
+
+/* -------------------- backend/routes/alerts.js -------------------- */ const express = require('express'); const router = express.Router(); const Alert = require('../models/Alert'); const auth = require('../middleware/auth');
+
+// list router.get('/', auth, async (req, res) => { const alerts = await Alert.find({ schoolId: req.user.schoolId }).sort({ createdAt: -1 }).limit(200); res.json(alerts); });
+
+// create (devices or admin can POST alerts) router.post('/', async (req, res) => { const { type, message, data, deviceId, schoolId } = req.body; const a = new Alert({ type, message, data, deviceId, schoolId }); await a.save(); // emit via socket const io = req.app.get('io'); if (io && schoolId) io.to(school_${schoolId}).emit('alert', a); res.json(a); });
+
+// mark read router.patch('/:id/read', auth, async (req, res) => { const a = await Alert.findById(req.params.id); a.read = true; await a.save(); res.json(a); });
+
+module.exports = router;
+
+/* -------------------- backend/utils/bootstrapAdmin.js -------------------- */ // optional script to create an admin from env (async () => { const mongoose = require('mongoose'); const bcrypt = require('bcryptjs'); const User = require('./models/User'); const dotenv = require('dotenv'); dotenv.config(); await mongoose.connect(process.env.MONGO_URI); const exists = await User.findOne({ role: 'admin' }); if (!exists) { const hash = await bcrypt.hash(process.env.ADMIN_PASS || 'admin123', 10); const u = new User({ name: 'Admin', email: 'admin@amanak.local', role: 'admin', passwordHash: hash, schoolId: 'default' }); await u.save(); console.log('Admin created'); } else console.log('Admin exists'); process.exit(0); })();
+
+/* -------------------- docker-compose.yml -------------------- */ version: '3.8' services: mongo: image: mongo:6 restart: unless-stopped volumes: - mongo-data:/data/db backend: build: ./backend working_dir: /app command: ["node","server.js"] environment: - PORT=4000 - MONGO_URI=mongodb://mongo:27017/amanak - JWT_SECRET=change_this - ADMIN_PASS=admin123 ports: - "4000:4000" depends_on: - mongo frontend: build: ./frontend ports: - "5173:5173" depends_on: - backend volumes: mongo-data:
+
+/* -------------------- backend/Dockerfile -------------------- / FROM node:18 WORKDIR /app COPY package.json package-lock.json ./ RUN npm ci --only=production || npm i --only=production COPY . . EXPOSE 4000 CMD ["node","server.js"]
+
+/* -------------------- frontend/Dockerfile (optional dev) -------------------- / FROM node:18 WORKDIR /app COPY package.json package-lock.json ./ RUN npm install COPY . . EXPOSE 5173 CMD ["npm","run","dev"]
+
+/* -------------------- README (backend summary) -------------------- / / Backend endpoints overview:
+
+POST /api/auth/register  {name,email,password,role,schoolId}
+
+POST /api/auth/login     {email,password} -> { token }
+
+GET  /api/devices        (auth) -> list
+
+POST /api/devices        (auth) -> create
+
+PATCH /api/devices/:id/toggle (auth)
+
+GET  /api/alerts         (auth) -> list
+
+POST /api/alerts         -> create and emits socket
+
+PATCH /api/alerts/:id/read (auth)
+
+
+Realtime: Socket.IO emits 'alert' to room school_<schoolId> when new alert created.
+
+Security notes (MUST before production):
+
+Use HTTPS + secure JWT secret + rotate keys
+
+Validate all inputs (express-validator)
+
+Rate-limit public endpoints
+
+Store secrets in a secret manager */
+
+
